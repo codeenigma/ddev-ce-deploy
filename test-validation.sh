@@ -64,6 +64,16 @@ else
   exit 1
 fi
 
+# Check shell syntax of the get-db scripts
+for script in "commands/host/get-db" "commands/host/lib/get-db-functions.sh"; do
+  if bash -n "$script"; then
+    echo "✓ $script has valid syntax"
+  else
+    echo "✗ $script has syntax errors"
+    exit 1
+  fi
+done
+
 # Check that get-db uses ExecHost
 if grep -q "## ExecHost: true" "commands/host/get-db"; then
   echo "✓ Get-db correctly runs on host"
