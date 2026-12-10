@@ -271,7 +271,7 @@ get_db:
 ### How It Works
 
 1. **Configuration**: Loads settings from `.ddev/config.yaml` or prompts for missing values (offers to save for future use)
-2. **SSH Connection**: Connects to remote server using your local SSH agent
+2. **SSH Connection**: Opens a single SSH connection (prompting for a password/OTP if the server requires them) and reuses it for all remote commands
 3. **User Switch**: Uses `sudo` to switch to the specified user on remote (default: deploy)
 4. **Navigate**: Changes to the remote project directory
 5. **Tooling Check**: Verifies drush (Drupal) or WP-CLI (WordPress) is installed, installs if needed
@@ -326,7 +326,8 @@ ddev exec drush cim -y
 
 ### Security Notes
 
-- SSH authentication uses your local SSH agent only (no passwords)
+- A single SSH connection is opened at the start and reused for every remote command (via SSH connection multiplexing), so a password or one-time passcode (OTP) is only requested once per run
+- If your SSH agent has keys loaded they are used automatically; otherwise ssh falls back to keys on disk or prompts for your password/OTP
 - MySQL credentials are stored on the remote server, not locally
 - Database dumps are compressed and stored in `/tmp/` with restricted permissions
 - Temporary files are cleaned up automatically after import
@@ -388,6 +389,16 @@ ssh -A deploy@dev.example.com
 ```
 
 **Note:** The `get-db` command runs on your **host machine**, not inside the DDEV container. This allows it to access your local SSH agent and keys. If you're getting "No SSH keys found" errors, make sure you've added your key to the SSH agent on your host.
+
+### Password or OTP authentication with `get-db`
+
+If your server requires a password and/or a one-time passcode (OTP), ssh will prompt you for them when the connection is opened. The script then reuses that single authenticated connection for every remote command, so you are only asked once per run.
+
+Run the command from an interactive terminal so the prompts can be displayed. Piping input, for example `ddev get-db < /dev/null`, or running it from a non-interactive script, disables prompting and the connection will fail with:
+
+```
+Permission denied (keyboard-interactive).
+```
 
 ### Database detection fails with `get-db`
 ```bash

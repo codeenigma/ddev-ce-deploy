@@ -214,6 +214,79 @@ prompt_host() {
 }
 
 # SSH Functions
+
+# Directory holding the ControlMaster socket for this run (empty when not
+# multiplexing, e.g. in non-interactive sessions).
+GET_DB_SSH_CONTROL_DIR=""
+
+# SSH options shared by every remote call. Set up by init_ssh_opts().
+GET_DB_SSH_OPTS=()
+
+# Build the shared SSH options. When running interactively we allow ssh to
+# prompt for a password and/or keyboard-interactive (OTP) code, and we
+# multiplex all later connections over a single authenticated master
+# connection so the credentials are only requested once per run.
+init_ssh_opts() {
+  GET_DB_SSH_OPTS=(-o ConnectTimeout=10 -o ForwardAgent=yes)
+
+  if [[ -t 0 ]]; then
+    # Interactive: allow ssh to prompt, overriding any BatchMode=yes set in
+    # ~/.ssh/config, and reuse one authenticated connection for every call.
+    GET_DB_SSH_OPTS+=(-o BatchMode=no)
+
+    if [[ -z "$GET_DB_SSH_CONTROL_DIR" ]]; then
+      GET_DB_SSH_CONTROL_DIR="$(mktemp -d /tmp/ddev-get-db-ssh.XXXXXXXX)" || {
+        log_error "Could not create a temporary directory for the SSH control socket"
+        exit 1
+      }
+      chmod 700 "$GET_DB_SSH_CONTROL_DIR"
+    fi
+
+    GET_DB_SSH_OPTS+=(
+      -o ControlMaster=auto
+      -o "ControlPath=${GET_DB_SSH_CONTROL_DIR}/%h-%p"
+      -o ControlPersist=10m
+    )
+  else
+    # Non-interactive (CI, piped input): never wait for user input.
+    GET_DB_SSH_OPTS+=(-o BatchMode=yes)
+  fi
+}
+
+# Open the master connection, prompting for password/OTP if needed. Later
+# ssh/scp calls reuse it, so a one-time passcode is only requested once.
+ssh_connect() {
+  if [[ ! -t 0 ]]; then
+    log_verbose "Non-interactive session, not opening an interactive SSH connection"
+    return 0
+  fi
+
+  if ssh "${GET_DB_SSH_OPTS[@]}" -O check "$HOST" &>/dev/null; then
+    log_verbose "Reusing existing SSH connection to $HOST"
+    return 0
+  fi
+
+  log_info "Connecting to $HOST..."
+  log_info "You may be prompted for your SSH password and/or one-time passcode (OTP)."
+
+  if ! ssh "${GET_DB_SSH_OPTS[@]}" "$HOST" true; then
+    log_error "SSH authentication to $HOST failed."
+    log_info "Check your credentials, or run with --verbose for more detail."
+    exit 1
+  fi
+
+  log_verbose "SSH connection established and multiplexed"
+}
+
+# Close the master connection and remove the control socket.
+ssh_disconnect() {
+  if [[ -n "$HOST" && -n "$GET_DB_SSH_CONTROL_DIR" && -d "$GET_DB_SSH_CONTROL_DIR" ]]; then
+    ssh "${GET_DB_SSH_OPTS[@]}" -O exit "$HOST" &>/dev/null || true
+    rm -rf "$GET_DB_SSH_CONTROL_DIR"
+    GET_DB_SSH_CONTROL_DIR=""
+  fi
+}
+
 check_ssh_agent() {
   if ! command -v ssh-add &> /dev/null; then
     log_error "ssh-add not found. Please ensure SSH is installed."
@@ -221,26 +294,29 @@ check_ssh_agent() {
   fi
 
   if ! ssh-add -l &> /dev/null; then
-    log_error "No SSH keys found in agent. Add a key with: ssh-add ~/.ssh/id_ed25519"
-    log_info "Or generate a new key with: ssh-keygen -t ed25519"
-    exit 1
+    # Keys may live in ~/.ssh and be used without an agent, or the server may
+    # only accept keyboard-interactive (password/OTP) authentication.
+    if [[ -t 0 ]]; then
+      log_warn "No SSH keys found in agent; ssh will fall back to keys on disk or ask for your password/OTP."
+    else
+      log_error "No SSH keys found in agent. Add a key with: ssh-add ~/.ssh/id_ed25519"
+      log_info "Or generate a new key with: ssh-keygen -t ed25519"
+      exit 1
+    fi
+  else
+    log_verbose "SSH agent has keys loaded"
   fi
-
-  log_verbose "SSH agent has keys loaded"
 }
 
 ssh_exec() {
   local cmd="$1"
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
 
   # SSH as local user, then use sudo to switch to remote user
-  ssh $ssh_opts "${HOST}" "sudo -i -u ${USER} bash -c \"$cmd\""
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u ${USER} bash -c \"$cmd\""
 }
 
 ssh_exec_heredoc() {
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
-
-  ssh $ssh_opts "${HOST}" "$1"
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "$1"
 }
 
 # Database Detection
@@ -249,7 +325,6 @@ detect_database_name() {
   local remote_path
   remote_path=$(get_remote_path)
   local cmd=""
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
 
   case "$project_type" in
     drupal8|drupal9|drupal10|drupal11)
@@ -284,7 +359,7 @@ detect_database_name() {
   
   # Execute command: SSH as local user, then use sudo to switch to remote user
   local raw_result
-  raw_result=$(ssh $ssh_opts "${HOST}" "sudo -i -u ${USER} bash -c \"$cmd\"" 2>&1)
+  raw_result=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u ${USER} bash -c \"$cmd\"" 2>&1)
   local exit_code=$?
   
   log_verbose "SSH exit code: $exit_code"
