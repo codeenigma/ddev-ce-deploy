@@ -61,6 +61,11 @@ Examples:
 Configuration:
   Settings are stored in .ddev/config.yaml under the 'get_db' section.
   See README.md for configuration details.
+
+Authentication:
+  If the remote server requires a password and/or one-time passcode (OTP),
+  ssh will prompt you once when the connection is opened. All remote
+  operations then reuse that single authenticated connection.
 EOF
 }
 
@@ -177,11 +182,9 @@ remote_create_dump() {
 
   log_info "Creating database dump on remote server..." >&2
 
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
-
   # Step 0: Create dump directory if it doesn't exist
   log_info "Step 0: Ensuring dump directory exists..." >&2
-  ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"mkdir -p '$dump_dir' && chmod 755 '$dump_dir'\"" 2>&1 >&2
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"mkdir -p '$dump_dir' && chmod 755 '$dump_dir'\"" 2>&1 >&2
 
   # Step 1: Create the SQL dump
   log_info "Step 1: Creating SQL dump..." >&2
@@ -189,11 +192,11 @@ remote_create_dump() {
   case "$project_type" in
     drupal*|backdrop)
       log_verbose "Using drush for database dump" >&2
-      dump_output=$(ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"cd '$remote_path' && if [ ! -f vendor/bin/drush ]; then composer require drush/drush --dev --no-interaction 2>&1; fi && vendor/bin/drush sql-dump --result-file='$sql_file' --no-interaction\"" 2>&1)
+      dump_output=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"cd '$remote_path' && if [ ! -f vendor/bin/drush ]; then composer require drush/drush --dev --no-interaction 2>&1; fi && vendor/bin/drush sql-dump --result-file='$sql_file' --no-interaction\"" 2>&1)
       ;;
     wordpress)
       log_verbose "Using wp-cli for database dump" >&2
-      dump_output=$(ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"cd '$remote_path' && if [ ! -f vendor/bin/wp ]; then composer require wp-cli/wp-cli --dev --no-interaction 2>&1; fi && vendor/bin/wp db export '$sql_file'\"" 2>&1)
+      dump_output=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"cd '$remote_path' && if [ ! -f vendor/bin/wp ]; then composer require wp-cli/wp-cli --dev --no-interaction 2>&1; fi && vendor/bin/wp db export '$sql_file'\"" 2>&1)
       ;;
     *)
       log_verbose "Using mysqldump for database dump" >&2
@@ -201,7 +204,7 @@ remote_create_dump() {
         log_error "Database name required for generic dump" >&2
         exit 1
       fi
-      dump_output=$(ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"mysqldump --defaults-extra-file='$creds_file' --single-transaction '$database' > '$sql_file'\"" 2>&1)
+      dump_output=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"mysqldump --defaults-extra-file='$creds_file' --single-transaction '$database' > '$sql_file'\"" 2>&1)
       ;;
   esac
 
@@ -210,7 +213,7 @@ remote_create_dump() {
   # Step 2: Gzip the dump file
   log_info "Step 2: Compressing dump file..." >&2
   local gzip_output
-  gzip_output=$(ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"gzip -f '$sql_file' && chmod 644 '$dump_file' && ls -la '$dump_file'\"" 2>&1)
+  gzip_output=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"gzip -f '$sql_file' && chmod 644 '$dump_file' && ls -la '$dump_file'\"" 2>&1)
   local gzip_exit=$?
 
   log_verbose "Gzip output: $gzip_output" >&2
@@ -225,7 +228,7 @@ remote_create_dump() {
   # Step 3: Verify the file exists
   log_info "Step 3: Verifying dump file..." >&2
   local file_check
-  file_check=$(ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"ls -la '$dump_file' 2>&1\"" 2>&1)
+  file_check=$(ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"ls -la '$dump_file' 2>&1\"" 2>&1)
   local file_exit=$?
 
   log_verbose "File check output: $file_check" >&2
@@ -246,14 +249,13 @@ remote_check_tooling() {
   local project_type="$1"
   local remote_path
   remote_path=$(get_remote_path)
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
 
   case "$project_type" in
     drupal*|backdrop)
-      ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"test -f $remote_path/vendor/bin/drush && echo yes || echo no\""
+      ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"test -f $remote_path/vendor/bin/drush && echo yes || echo no\""
       ;;
     wordpress)
-      ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"test -f $remote_path/vendor/bin/wp && echo yes || echo no\""
+      ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"test -f $remote_path/vendor/bin/wp && echo yes || echo no\""
       ;;
     *)
       echo "not_needed"
@@ -264,19 +266,17 @@ remote_check_tooling() {
 remote_install_drush() {
   local remote_path
   remote_path=$(get_remote_path)
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
 
   log_info "Installing drush via composer..."
-  ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"cd $remote_path && composer require drush/drush --dev --no-interaction\""
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"cd $remote_path && composer require drush/drush --dev --no-interaction\""
 }
 
 remote_install_wpcli() {
   local remote_path
   remote_path=$(get_remote_path)
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
 
   log_info "Installing WP-CLI via composer..."
-  ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"cd $remote_path && composer require wp-cli/wp-cli --dev --no-interaction\""
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"cd $remote_path && composer require wp-cli/wp-cli --dev --no-interaction\""
 }
 
 # Download dump from remote to local host
@@ -295,14 +295,12 @@ download_dump() {
   log_verbose "Local file path: '$LOCAL_DUMP_FILE'"
   log_verbose "Host: '$HOST'"
 
-  local scp_opts="-o BatchMode=yes -o ConnectTimeout=10"
-
   # SCP as local user (not the deploy user)
   # Construct the full remote path
   local remote_path="${HOST}:${remote_file}"
-  log_verbose "SCP command: scp $scp_opts -- '$remote_path' '$LOCAL_DUMP_FILE'"
+  log_verbose "SCP command: scp ${GET_DB_SSH_OPTS[*]} -- '$remote_path' '$LOCAL_DUMP_FILE'"
   
-  scp $scp_opts -- "$remote_path" "$LOCAL_DUMP_FILE"
+  scp "${GET_DB_SSH_OPTS[@]}" -- "$remote_path" "$LOCAL_DUMP_FILE"
   local scp_exit=$?
 
   if [[ $scp_exit -ne 0 ]]; then
@@ -421,13 +419,17 @@ cleanup_remote() {
   fi
 
   log_verbose "Removing remote dump file: $remote_file"
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
-  ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"rm -f $remote_file\"" 2>/dev/null || log_warn "Could not remove remote dump file"
+  ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"rm -f $remote_file\"" 2>/dev/null || log_warn "Could not remove remote dump file"
 }
 
 # Main execution flow
 main() {
   parse_args "$@"
+
+  # Set up shared SSH options and make sure the multiplexed connection is
+  # closed when we're done, however we exit.
+  init_ssh_opts
+  trap ssh_disconnect EXIT
 
   # Load and merge configuration
   load_get_db_config
@@ -512,6 +514,10 @@ main() {
     exit 0
   fi
 
+  # Open a single SSH connection up front, so any password/OTP prompt happens
+  # before we start long-running remote work. Later calls reuse the connection.
+  ssh_connect
+
   log_info "Starting database fetch from $HOST ($ENVIRONMENT)..."
   log_verbose "Project: $PROJECT, User: $USER"
 
@@ -547,8 +553,7 @@ main() {
 
   # Check remote directory exists
   log_info "Verifying remote directory..."
-  local ssh_opts="-A -o BatchMode=yes -o ConnectTimeout=10"
-  if ! ssh $ssh_opts "${HOST}" "sudo -i -u $USER bash -c \"test -d $remote_path && echo yes || echo no\"" | grep -q "yes"; then
+  if ! ssh "${GET_DB_SSH_OPTS[@]}" "${HOST}" "sudo -i -u $USER bash -c \"test -d $remote_path && echo yes || echo no\"" | grep -q "yes"; then
     log_error "Remote directory does not exist: $remote_path"
     log_info "Please check your project name and environment settings."
     exit 1
